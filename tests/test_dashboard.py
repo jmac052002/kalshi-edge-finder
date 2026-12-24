@@ -635,3 +635,100 @@ def test_main_with_a_bad_input_exits_2_and_leaves_the_old_page(paths, tmp_path, 
     assert "does not look like a scan report" in capsys.readouterr().err
     assert main(["--db", str(tmp_path / "missing.db"), "--out", str(out)]) == 2
     assert out.read_text(encoding="utf-8") == "yesterday"
+
+
+def test_sports_only_dashboard_needs_no_scan_and_covers_several_compares(paths, tmp_path):
+    nfl = json.loads(paths["compare"].read_text())
+    nba = json.loads(paths["compare"].read_text())
+    nba["series_ticker"] = "KXNBAGAME"
+    nba["sport_key"] = "basketball_nba"
+    epl = json.loads(paths["compare"].read_text())
+    epl["series_ticker"] = "KXEPLGAME"
+    epl["sport_key"] = "soccer_epl"
+    files = []
+    for name, payload in (("nfl.json", nfl), ("nba.json", nba), ("epl.json", epl)):
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        files.append(path)
+    out = tmp_path / "sports.html"
+    code = main(
+        [
+            "--compare", str(files[0]),
+            "--compare", str(files[1]),
+            "--compare", str(files[2]),
+            "--out", str(out),
+            "--title", "Sports board",
+        ]
+    )  # fmt: skip
+    assert code == 0
+    page = out.read_text(encoding="utf-8")
+    assert "<title>Sports board</title>" in page
+    assert 'id="sports-summary"' in page
+    assert "Sports summary" in page
+    assert "KXEPLGAME" in page and "KXNBAGAME" in page and "KXNFLGAME" in page
+    assert "Sportsbook comparison: KXNFLGAME" in page
+    assert "Sportsbook comparison: KXNBAGAME" in page
+    assert "Sportsbook comparison: KXEPLGAME" in page
+    # Sports-only: no empty scan, calibration, or health panels.
+    assert "No scan report was supplied" not in page
+    assert "No calibration report was supplied" not in page
+    assert "Pass --db" not in page
+    assert 'id="scan"' not in page
+    assert 'href="#scan"' not in page
+    assert "All sports sides above fair" in page
+    assert "@media (max-width: 640px)" in page
+    # Scan gates stay in the scan renderer; they are simply not on this page.
+    assert "ECON_DISAGREE_GAP" not in page
+
+
+def _in_play_cell(page: str) -> str:
+    table = page[page.index('id="sports-summary-table"') : page.index("</table>", page.index('id="sports-summary-table"'))]
+    cells = re.findall(r'<td class="r" data-v="[^"]*">([^<]*)</td>', table)
+    # Matched, priced sides, above fair, unmatched, in play.
+    assert len(cells) >= 5
+    return cells[4]
+
+
+def test_sports_summary_counts_live_skipped_and_included_in_play_events(db_path, tmp_path):
+    """--include-live prices ongoing games and leaves live_skipped empty."""
+    with MarketStore(db_path) as store:
+        skipped = compare.run(
+            series_ticker="KXNFLGAME",
+            store=store,
+            table=TeamTable.load(DEFAULT_TABLE_PATH),
+            now="2026-11-08T18:30:00Z",
+            contracts=10,
+            budget=None,
+        )
+        included = compare.run(
+            series_ticker="KXNFLGAME",
+            store=store,
+            table=TeamTable.load(DEFAULT_TABLE_PATH),
+            now="2026-11-08T18:30:00Z",
+            contracts=10,
+            budget=None,
+            include_live=True,
+        )
+    assert skipped.live_skipped and not any(event.in_play for event in skipped.events)
+    assert included.live_skipped == []
+    assert sum(1 for event in included.events if event.in_play) == len(skipped.live_skipped)
+
+    skipped_path = tmp_path / "skipped.json"
+    included_path = tmp_path / "included.json"
+    skipped_path.write_text(compare.report_to_json(skipped), encoding="utf-8")
+    included_path.write_text(compare.report_to_json(included), encoding="utf-8")
+
+    skipped_page = build(built_at=BUILT, tz=CHICAGO, compare_paths=[skipped_path])
+    included_page = build(built_at=BUILT, tz=CHICAGO, compare_paths=[included_path])
+    expected = str(len(skipped.live_skipped))
+    assert _in_play_cell(skipped_page) == expected
+    assert _in_play_cell(included_page) == expected
+    assert expected != "0"
+
+
+def test_scan_dashboard_still_renders_when_scan_is_supplied(paths):
+    page = _build(paths)
+    assert "Non-sports scan" in page
+    assert "Minneapolis: 56° or above" in page
+    assert 'id="scan"' in page
+    assert "Sports summary" in page

@@ -176,9 +176,12 @@ The first run makes one request per settled market and takes a few minutes. Late
 ```bash
 python -m kalshi_edge.odds --sport americanfootball_nfl
 python -m kalshi_edge.odds --sport basketball_nba
+python -m kalshi_edge.odds --sport icehockey_nhl
+python -m kalshi_edge.odds --sport soccer_epl
+python -m kalshi_edge.odds --sport soccer_spain_la_liga
 ```
 
-Calls The Odds API once for every bookmaker's moneyline on upcoming games for that sport and stores every book's raw decimal odds in `sportsbook_odds`, plus one row in `odds_captures` recording the run. Nothing is de-vigged on the way in, so the method can change later without spending credits again. One command is one sport and one credit spend; pass `basketball_nba` for NBA game winners. Run NBA on the same mornings as the non-sports scan, not only on NFL game days.
+Calls The Odds API once for every bookmaker's head-to-head price on upcoming games for that sport and stores every book's raw decimal odds in `sportsbook_odds`, plus one row in `odds_captures` recording the run. Nothing is de-vigged on the way in, so the method can change later without spending credits again. One command is one sport and one credit spend. Soccer captures include the Draw outcome. NHL captures may include both two-way moneylines and regulation 1X2 lines; `compare` keeps the two-way books.
 
 One credit per region per market: the default `--regions us,eu` is 2 credits, and `eu` is what brings in Pinnacle. Before spending anything the run reads the remaining-credit counter from a free endpoint and refuses to run if fewer than `--min-remaining` (default 50) are left, so a bug can never drain the month. Every run prints `remaining=` and `used=`.
 
@@ -190,10 +193,13 @@ Flags: `--sport KEY`, `--regions us,eu`, `--min-remaining N`, `--db PATH`.
 
 ```bash
 python -m kalshi_edge.compare --series KXNFLGAME
-python -m kalshi_edge.compare --series KXNBAGAME --teams config/teams/nba.json --json compare-nba.json
+python -m kalshi_edge.compare --series KXNBAGAME --json compare-nba.json
+python -m kalshi_edge.compare --series KXNHLGAME --json compare-nhl.json
+python -m kalshi_edge.compare --series KXEPLGAME --json compare-epl.json
+python -m kalshi_edge.compare --series KXLALIGAGAME --json compare-laliga.json
 ```
 
-Takes the newest Kalshi snapshot and the newest odds capture for that series' sport, matches games by team codes and the US-Eastern game date in the ticker, removes each book's margin, uses Pinnacle (or a median of the books) as the fair probability, computes Kalshi's exact taker fee for a $10 order, and prints the edge per contract. No network calls, so rerun it with different flags as often as you like. `--teams` also names the Odds API sport (`config/teams/nba.json` sets `basketball_nba`).
+Takes the newest Kalshi snapshot and the newest odds capture for that series' sport, matches games by team codes and the US-Eastern game date in the ticker, removes each book's margin, uses Pinnacle (or a median of the books) as the fair probability, computes Kalshi's exact taker fee for a $10 order, and prints the edge per contract. No network calls, so rerun it with different flags as often as you like. `--series` chooses the alias table (`KXEPLGAME` loads `config/teams/epl.json`). Pass `--teams` only to override that. Soccer compares price Home, Draw, and Away; NO on a club is Draw or the other club.
 
 | Flag | Default | What it changes |
 | --- | --- | --- |
@@ -203,7 +209,7 @@ Takes the newest Kalshi snapshot and the newest odds capture for that series' sp
 | `--contracts N` | none | Fixed order size instead of a budget. Mutually exclusive with `--budget`. |
 | `--max-gap-minutes M` | 15 | Flag the report `STALE` when the snapshot and the odds capture are further apart than this. |
 | `--include-live` | off | Also price games that already kicked off, tagged `IN PLAY`. Off because live book lines and Kalshi's live market move at different speeds. |
-| `--teams PATH` | `config/teams/nfl.json` | Team alias table; also names the sport. |
+| `--teams PATH` | chosen from `--series` | Team alias table; also names the sport. NFL remains the fallback for an unknown series. |
 | `--json PATH` | none | Also write the report as JSON. |
 
 ### `scan` (free, daily)
@@ -212,7 +218,7 @@ Takes the newest Kalshi snapshot and the newest odds capture for that series' sp
 python -m kalshi_edge.scan
 ```
 
-One list for markets that are not game-winner contracts (NFL or NBA). It needs no key. It calls the public Kalshi API, `api.weather.gov` (with a User-Agent), and the Cleveland Fed nowcast files. Weather contracts and the economic series are written into `data/kalshi.db` the same way `collect --mode snapshot` writes them, and each NWS hourly high the scan prices is written to `nws_forecasts` so a later `weather_calibrate` can fit the forecast the scan actually used. The short category list is printed and not stored.
+One list for markets that are not game-winner contracts (NFL, NBA, NHL, EPL, or La Liga). It needs no key. It calls the public Kalshi API, `api.weather.gov` (with a User-Agent), and the Cleveland Fed nowcast files. Weather contracts and the economic series are written into `data/kalshi.db` the same way `collect --mode snapshot` writes them, and each NWS hourly high the scan prices is written to `nws_forecasts` so a later `weather_calibrate` can fit the forecast the scan actually used. The short category list is printed and not stored.
 
 Read the first verdict before anything else. Either some sides have a model probability above the break-even of a $10 order at the ask, or the report says `nothing clears costs today`. Jobs, unemployment, initial claims, and the Fed decision are listed with price and settlement time only: there is no free consensus for them, and this command will not invent one. CPI is modeled only for the month the Cleveland Fed file is currently nowcasting.
 
@@ -254,15 +260,36 @@ python -m kalshi_edge.collect --series KXNFLGAME --mode snapshot  # free
 python -m kalshi_edge.compare --series KXNFLGAME                  # free, offline
 ```
 
-**NBA, on any morning you already run the non-sports scan.** The NBA plays most nights, so this is not limited to NFL Sundays. One Odds API call per run:
+**NBA, NHL, EPL, and La Liga, on any morning you want a sports board.** These leagues play most days, so this is not limited to NFL Sundays. One Odds API call per sport:
 
 ```bash
 python -m kalshi_edge.odds --sport basketball_nba                # 2 credits
-python -m kalshi_edge.collect --series KXNBAGAME --mode snapshot  # free
-python -m kalshi_edge.compare --series KXNBAGAME --teams config/teams/nba.json --json compare-nba.json
+python -m kalshi_edge.collect --series KXNBAGAME --mode snapshot
+python -m kalshi_edge.compare --series KXNBAGAME --json compare-nba.json
+
+python -m kalshi_edge.odds --sport icehockey_nhl                 # 2 credits
+python -m kalshi_edge.collect --series KXNHLGAME --mode snapshot
+python -m kalshi_edge.compare --series KXNHLGAME --json compare-nhl.json
+
+python -m kalshi_edge.odds --sport soccer_epl                    # 2 credits
+python -m kalshi_edge.collect --series KXEPLGAME --mode snapshot
+python -m kalshi_edge.compare --series KXEPLGAME --json compare-epl.json
+
+python -m kalshi_edge.odds --sport soccer_spain_la_liga          # 2 credits
+python -m kalshi_edge.collect --series KXLALIGAGAME --mode snapshot
+python -m kalshi_edge.compare --series KXLALIGAGAME --json compare-laliga.json
 ```
 
-One shell, because the exported key lives only where you ran `read`. Each sport costs 2 credits a capture; 500 credits covers a daily NFL capture and a twice-weekly NBA capture with hundreds left. The free feed lists games only a few days ahead, so later Kalshi markets show as "unmatched" until the books post lines.
+Then a sports-only dashboard, with no scan file:
+
+```bash
+python -m kalshi_edge.dashboard \
+  --compare compare-nba.json --compare compare-nhl.json \
+  --compare compare-epl.json --compare compare-laliga.json \
+  --db data/kalshi.db --out dashboard.html
+```
+
+One shell, because the exported key lives only where you ran `read`. Each sport costs 2 credits a capture. Capturing all five sports once is 10 credits; a daily five-sport capture is about 300 of the 500 monthly credits. The free feed lists games only a few days ahead, so later Kalshi markets show as "unmatched" until the books post lines. `--include-live` stays off unless you pass it.
 
 **Any morning, for the non-sports list:**
 
@@ -317,8 +344,9 @@ See the real sample in the [README](../README.md#sample-comparison-output). The 
 - `gap=0m` on the third header line is why the trio runs together. Past `--max-gap-minutes` the header says `STALE` and any edge is suspect.
 - **In play, not priced.** Before this rule existed, the first live run showed "+2 point edges" on games already underway. They were latency between a book updating every snap and Kalshi catching up. The games are listed so you know they were seen.
 - **Unmatched** lists Kalshi events with no book line yet, usually next week's games. The printed feed window says how far ahead the books have posted.
-- Four rows per game, because NO on one team and YES on the other are the same bet at possibly different asks.
-- Ties: a book pushes, Kalshi pays 0.5. The tool ignores this; it is about 0.2% of games.
+- Four rows per two-way game, because NO on one team and YES on the other are the same bet at possibly different asks. Soccer prints six rows: YES and NO on each club and on Tie.
+- NFL ties: a book pushes, Kalshi pays 0.5. The tool ignores this; it is about 0.2% of games. Soccer draws are a listed outcome, not a push.
+- NHL: Kalshi pays the winner including overtime. A book that also quotes Draw is pricing regulation and is left out of the fair probability.
 
 ## Troubleshooting
 
@@ -390,10 +418,20 @@ python -m kalshi_edge.odds --sport americanfootball_nfl          # 2 credits
 python -m kalshi_edge.collect --series KXNFLGAME --mode snapshot
 python -m kalshi_edge.compare --series KXNFLGAME
 
-# ---- NBA, on the same mornings as the non-sports scan (not Sunday-only) ----
+# ---- NBA / NHL / EPL / La Liga, any morning you want a sports board ----
 python -m kalshi_edge.odds --sport basketball_nba                # 2 credits, one call
 python -m kalshi_edge.collect --series KXNBAGAME --mode snapshot
-python -m kalshi_edge.compare --series KXNBAGAME --teams config/teams/nba.json --json compare-nba.json
+python -m kalshi_edge.compare --series KXNBAGAME --json compare-nba.json
+python -m kalshi_edge.odds --sport icehockey_nhl
+python -m kalshi_edge.collect --series KXNHLGAME --mode snapshot
+python -m kalshi_edge.compare --series KXNHLGAME --json compare-nhl.json
+python -m kalshi_edge.odds --sport soccer_epl
+python -m kalshi_edge.collect --series KXEPLGAME --mode snapshot
+python -m kalshi_edge.compare --series KXEPLGAME --json compare-epl.json
+python -m kalshi_edge.odds --sport soccer_spain_la_liga
+python -m kalshi_edge.collect --series KXLALIGAGAME --mode snapshot
+python -m kalshi_edge.compare --series KXLALIGAGAME --json compare-laliga.json
+python -m kalshi_edge.dashboard --compare compare-nba.json --compare compare-nhl.json --compare compare-epl.json --compare compare-laliga.json --out dashboard.html
 
 # ---- any morning, no key ----
 python -m kalshi_edge.scan

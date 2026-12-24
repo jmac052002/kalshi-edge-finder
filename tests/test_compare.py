@@ -222,9 +222,13 @@ def test_in_play_games_are_listed_not_priced_unless_asked(db_path, capsys):
 def test_caveats_name_the_sport():
     nfl = caveats_for("americanfootball_nfl")
     nba = caveats_for("basketball_nba")
+    nhl = caveats_for("icehockey_nhl")
+    epl = caveats_for("soccer_epl")
     assert any("NFL ties" in line for line in nfl)
     assert not any("NFL ties" in line for line in nba)
     assert any("overtime" in line for line in nba)
+    assert any("including overtime" in line for line in nhl)
+    assert any("three-way" in line for line in epl)
     assert nfl[0] == nba[0] and nfl[1] == nba[1]
 
 
@@ -349,3 +353,314 @@ def test_nba_compare_matches_and_skips_live_games(tmp_path, capsys):
     assert data["sport_key"] == "basketball_nba"
     assert any("overtime" in line for line in data["caveats"])
     assert not any("NFL ties" in line for line in data["caveats"])
+
+
+def test_nba_compare_infers_the_team_table_from_the_series(tmp_path, capsys):
+    path = tmp_path / "nba.db"
+    event = "KXNBAGAME-26NOV27ATLBOS"
+    rows = [
+        _nba_contract(f"{event}-BOS", event, "0.7500", "0.2600"),
+        _nba_contract(f"{event}-ATL", event, "0.2500", "0.7600"),
+    ]
+    captured = "2026-11-26T14:01:00Z"
+    odds_payload = [
+        {
+            "id": "evt-atlbos",
+            "sport_key": "basketball_nba",
+            "commence_time": "2026-11-28T00:30:00Z",
+            "home_team": "Boston Celtics",
+            "away_team": "Atlanta Hawks",
+            "bookmakers": [
+                {
+                    "key": "pinnacle",
+                    "last_update": "2026-11-26T14:00:00Z",
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "outcomes": [
+                                {"name": "Boston Celtics", "price": 1.30},
+                                {"name": "Atlanta Hawks", "price": 3.60},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    with MarketStore(path) as store:
+        store.save_page([m for m, _ in rows], [s for _, s in rows])
+        odds_rows = parse_odds_payload(odds_payload, captured_at=captured)
+        store.save_odds(OddsCapture(SOURCE, "basketball_nba", captured, "us,eu", 1, len(odds_rows)), odds_rows)
+        store.save_series_fee(SeriesFee("KXNBAGAME", "quadratic", "1", captured))
+    code = main(["--series", "KXNBAGAME", "--db", str(path), "--contracts", "10", "--include-live"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "sport=basketball_nba" in out
+    assert "Atlanta Hawks at Boston Celtics" in out
+
+
+def _epl_contract(ticker, event, yes_ask, no_ask, captured="2026-12-24T15:00:00Z"):
+    payload = {
+        "ticker": ticker,
+        "event_ticker": event,
+        "status": "active",
+        "result": "",
+        "yes_bid_dollars": str(Decimal(yes_ask) - Decimal("0.02")),
+        "yes_ask_dollars": yes_ask,
+        "no_bid_dollars": str(Decimal(no_ask) - Decimal("0.02")),
+        "no_ask_dollars": no_ask,
+        "notional_value_dollars": "1.0000",
+    }
+    market = parse_market(payload, series_ticker="KXEPLGAME", source="live", fetched_at=captured)
+    snapshot = parse_snapshot(payload, series_ticker="KXEPLGAME", captured_at=captured)
+    return market, snapshot
+
+
+def test_epl_three_way_devig_matches_tie_and_complementary_no(tmp_path):
+    """Soccer YES is that outcome; NO is the other two. Two-way de-vig would be wrong."""
+    from kalshi_edge.odds_math import devig_power
+
+    path = tmp_path / "epl.db"
+    event = "KXEPLGAME-26DEC27CRYARS"
+    captured = "2026-12-24T15:00:00Z"
+    rows = [
+        _epl_contract(f"{event}-CRY", event, "0.1400", "0.8700", captured),
+        _epl_contract(f"{event}-TIE", event, "0.2200", "0.7900", captured),
+        _epl_contract(f"{event}-ARS", event, "0.6800", "0.3300", captured),
+    ]
+    odds_payload = [
+        {
+            "id": "evt-cryars",
+            "sport_key": "soccer_epl",
+            "commence_time": "2026-12-27T17:00:00Z",
+            "home_team": "Crystal Palace",
+            "away_team": "Arsenal",
+            "bookmakers": [
+                {
+                    "key": "pinnacle",
+                    "last_update": "2026-12-24T14:55:00Z",
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "outcomes": [
+                                {"name": "Crystal Palace", "price": 8.00},
+                                {"name": "Draw", "price": 4.50},
+                                {"name": "Arsenal", "price": 1.40},
+                            ],
+                        }
+                    ],
+                },
+                {
+                    # Two-way book with no Draw: unusable for a 1X2 soccer market.
+                    "key": "draftkings",
+                    "last_update": "2026-12-24T14:55:00Z",
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "outcomes": [
+                                {"name": "Crystal Palace", "price": 7.50},
+                                {"name": "Arsenal", "price": 1.45},
+                            ],
+                        }
+                    ],
+                },
+            ],
+        }
+    ]
+    with MarketStore(path) as store:
+        store.save_page([m for m, _ in rows], [s for _, s in rows])
+        odds_rows = parse_odds_payload(odds_payload, captured_at=captured)
+        store.save_odds(OddsCapture(SOURCE, "soccer_epl", captured, "us,eu", 1, len(odds_rows)), odds_rows)
+        store.save_series_fee(SeriesFee("KXEPLGAME", "quadratic_with_maker_fees", "1", captured))
+        table = TeamTable.load(DEFAULT_TABLE_PATH.with_name("epl.json"))
+        report = run(
+            series_ticker="KXEPLGAME",
+            store=store,
+            table=table,
+            now="2026-12-24T15:05:00Z",
+            contracts=10,
+            budget=None,
+        )
+    assert report.sport_key == "soccer_epl"
+    assert [e.event_ticker for e in report.events] == [event]
+    fair = dict(zip(("Crystal Palace", "Draw", "Arsenal"), devig_power(["8.00", "4.50", "1.40"]), strict=True))
+    cry_yes = _side(report, f"{event}-CRY", "YES")
+    cry_no = _side(report, f"{event}-CRY", "NO")
+    tie_yes = _side(report, f"{event}-TIE", "YES")
+    tie_no = _side(report, f"{event}-TIE", "NO")
+    ars_yes = _side(report, f"{event}-ARS", "YES")
+    assert cry_yes.evaluation.fair_probability == pytest.approx(fair["Crystal Palace"], abs=1e-9)
+    assert ars_yes.evaluation.fair_probability == pytest.approx(fair["Arsenal"], abs=1e-9)
+    assert tie_yes.team == "Tie"
+    assert tie_yes.evaluation.fair_probability == pytest.approx(fair["Draw"], abs=1e-9)
+    # NO on Palace is Draw or Arsenal, not "Arsenal wins".
+    assert cry_no.evaluation.fair_probability == pytest.approx(1.0 - fair["Crystal Palace"], abs=1e-9)
+    assert cry_no.evaluation.fair_probability == pytest.approx(fair["Draw"] + fair["Arsenal"], abs=1e-9)
+    assert tie_no.evaluation.fair_probability == pytest.approx(1.0 - fair["Draw"], abs=1e-9)
+    assert report.events[0].reference == "pinnacle"
+    # Break-even is still ask plus fee, same as the two-way sports.
+    assert cry_yes.evaluation.break_even == pytest.approx(
+        float(cry_yes.evaluation.price + cry_yes.evaluation.fee_per_contract)
+    )
+    text = format_report(report)
+    assert "three-way" in text
+    assert "TIE" in text
+
+
+def test_laliga_matches_accented_odds_api_names(tmp_path):
+    path = tmp_path / "laliga.db"
+    event = "KXLALIGAGAME-27JAN04RBBALA"
+    captured = "2026-12-24T15:00:00Z"
+
+    def contract(ticker, yes_ask, no_ask):
+        payload = {
+            "ticker": ticker,
+            "event_ticker": event,
+            "status": "active",
+            "result": "",
+            "yes_bid_dollars": str(Decimal(yes_ask) - Decimal("0.02")),
+            "yes_ask_dollars": yes_ask,
+            "no_bid_dollars": str(Decimal(no_ask) - Decimal("0.02")),
+            "no_ask_dollars": no_ask,
+            "notional_value_dollars": "1.0000",
+        }
+        market = parse_market(payload, series_ticker="KXLALIGAGAME", source="live", fetched_at=captured)
+        snapshot = parse_snapshot(payload, series_ticker="KXLALIGAGAME", captured_at=captured)
+        return market, snapshot
+
+    rows = [
+        contract(f"{event}-RBB", "0.4800", "0.5300"),
+        contract(f"{event}-TIE", "0.2700", "0.7400"),
+        contract(f"{event}-ALA", "0.2800", "0.7300"),
+    ]
+    odds_payload = [
+        {
+            "id": "evt-rbbala",
+            "sport_key": "soccer_spain_la_liga",
+            "commence_time": "2027-01-04T20:00:00Z",
+            "home_team": "Real Betis",
+            "away_team": "Alavés",
+            "bookmakers": [
+                {
+                    "key": "pinnacle",
+                    "last_update": "2026-12-24T14:55:00Z",
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "outcomes": [
+                                {"name": "Real Betis", "price": 2.05},
+                                {"name": "Draw", "price": 3.40},
+                                {"name": "Alavés", "price": 3.60},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    with MarketStore(path) as store:
+        store.save_page([m for m, _ in rows], [s for _, s in rows])
+        odds_rows = parse_odds_payload(odds_payload, captured_at=captured)
+        store.save_odds(
+            OddsCapture(SOURCE, "soccer_spain_la_liga", captured, "us,eu", 1, len(odds_rows)), odds_rows
+        )
+        store.save_series_fee(SeriesFee("KXLALIGAGAME", "quadratic", "1", captured))
+        table = TeamTable.load(DEFAULT_TABLE_PATH.with_name("laliga.json"))
+        report = run(
+            series_ticker="KXLALIGAGAME",
+            store=store,
+            table=table,
+            now="2026-12-24T15:05:00Z",
+            contracts=1,
+            budget=None,
+        )
+    assert [e.event_ticker for e in report.events] == [event]
+    ala = _side(report, f"{event}-ALA", "YES")
+    assert ala.team == "Alavés"
+
+
+def test_nhl_skips_three_way_regulation_books(tmp_path):
+    """Kalshi NHL pays the winner including OT; a book that quotes Draw is the wrong market."""
+    path = tmp_path / "nhl.db"
+    event = "KXNHLGAME-26DEC26UTALA"
+    captured = "2026-12-24T15:00:00Z"
+
+    def contract(ticker, yes_ask, no_ask):
+        payload = {
+            "ticker": ticker,
+            "event_ticker": event,
+            "status": "active",
+            "result": "",
+            "yes_bid_dollars": str(Decimal(yes_ask) - Decimal("0.02")),
+            "yes_ask_dollars": yes_ask,
+            "no_bid_dollars": str(Decimal(no_ask) - Decimal("0.02")),
+            "no_ask_dollars": no_ask,
+            "notional_value_dollars": "1.0000",
+        }
+        market = parse_market(payload, series_ticker="KXNHLGAME", source="live", fetched_at=captured)
+        snapshot = parse_snapshot(payload, series_ticker="KXNHLGAME", captured_at=captured)
+        return market, snapshot
+
+    rows = [
+        contract(f"{event}-UTA", "0.5300", "0.4900"),
+        contract(f"{event}-LA", "0.4800", "0.5300"),
+    ]
+    odds_payload = [
+        {
+            "id": "evt-utala",
+            "sport_key": "icehockey_nhl",
+            "commence_time": "2026-12-27T03:00:00Z",
+            "home_team": "Los Angeles Kings",
+            "away_team": "Utah Mammoth",
+            "bookmakers": [
+                {
+                    "key": "pinnacle",
+                    "last_update": "2026-12-24T14:55:00Z",
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "outcomes": [
+                                {"name": "Utah Mammoth", "price": 2.40},
+                                {"name": "Draw", "price": 3.80},
+                                {"name": "Los Angeles Kings", "price": 2.70},
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "key": "draftkings",
+                    "last_update": "2026-12-24T14:55:00Z",
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "outcomes": [
+                                {"name": "Utah Mammoth", "price": 1.91},
+                                {"name": "Los Angeles Kings", "price": 1.91},
+                            ],
+                        }
+                    ],
+                },
+            ],
+        }
+    ]
+    with MarketStore(path) as store:
+        store.save_page([m for m, _ in rows], [s for _, s in rows])
+        odds_rows = parse_odds_payload(odds_payload, captured_at=captured)
+        store.save_odds(OddsCapture(SOURCE, "icehockey_nhl", captured, "us,eu", 1, len(odds_rows)), odds_rows)
+        store.save_series_fee(SeriesFee("KXNHLGAME", "quadratic", "1", captured))
+        table = TeamTable.load(DEFAULT_TABLE_PATH.with_name("nhl.json"))
+        report = run(
+            series_ticker="KXNHLGAME",
+            store=store,
+            table=table,
+            now="2026-12-24T15:05:00Z",
+            contracts=10,
+            budget=None,
+        )
+    assert [e.event_ticker for e in report.events] == [event]
+    assert report.events[0].reference.startswith("median")
+    uta = _side(report, f"{event}-UTA", "YES")
+    # Two-way 1.91 / 1.91 de-vigs to 0.5, not the regulation three-way price.
+    assert uta.evaluation.fair_probability == pytest.approx(0.5, abs=1e-9)
+    text = format_report(report)
+    assert "including overtime" in text

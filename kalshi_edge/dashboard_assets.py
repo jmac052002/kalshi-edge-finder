@@ -154,6 +154,22 @@ details ul { margin: 8px 0 0; padding-left: 20px; color: var(--text-2); font-siz
 .grid2 td:first-child { white-space: nowrap; }
 .grid2 figure { max-width: 440px; }
 @media (max-width: 860px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) {
+  .wrap { padding: 12px 10px 32px; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 16px; }
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .tile { padding: 10px 12px; }
+  .tile .value { font-size: 22px; }
+  section.card { padding: 12px 12px 14px; margin: 14px 0 0; }
+  td.title { min-width: 140px; }
+  svg.bar { width: 64px; }
+  .edge span { min-width: 52px; }
+  input[type="search"] { width: 100%; }
+  .chip { font-size: 12px; padding: 5px 10px; }
+  table { font-size: 13px; }
+  th, td { padding: 6px 7px; }
+}
 figure { margin: 0; }
 figcaption { font-size: 12px; color: var(--text-3); margin-top: 4px; }
 svg.chart { width: 100%; height: auto; display: block; }

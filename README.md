@@ -57,11 +57,25 @@ Pre-event quotes are cached in the `pre_event_prices` table, one request per mar
 
 ### Sportsbook comparison
 
-`kalshi_edge.odds` captures every bookmaker's head-to-head (moneyline) price for one sport, and `kalshi_edge.compare` lines those up with the newest Kalshi snapshot. NFL game winners (`KXNFLGAME`, Odds API key `americanfootball_nfl`) and NBA game winners (`KXNBAGAME`, `basketball_nba`) use the same fee math and the same matching rules; each sport has its own alias table under `config/teams/`. The design, with the reasoning behind each choice, is in [docs/design/sportsbook-comparison.md](docs/design/sportsbook-comparison.md). The short version:
+`kalshi_edge.odds` captures every bookmaker's head-to-head price for one sport, and `kalshi_edge.compare` lines those up with the newest Kalshi snapshot. Five game-winner series are supported, each with its own alias table under `config/teams/`:
+
+| Sport | Kalshi series | Odds API key | Contracts per game |
+| --- | --- | --- | --- |
+| NFL | `KXNFLGAME` | `americanfootball_nfl` | two clubs |
+| NBA | `KXNBAGAME` | `basketball_nba` | two clubs |
+| NHL | `KXNHLGAME` | `icehockey_nhl` | two clubs |
+| English Premier League | `KXEPLGAME` | `soccer_epl` | two clubs and `TIE` |
+| La Liga | `KXLALIGAGAME` | `soccer_spain_la_liga` | two clubs and `TIE` |
+
+`--series` picks the alias table when `--teams` is omitted. The design, with the reasoning behind each choice, is in [docs/design/sportsbook-comparison.md](docs/design/sportsbook-comparison.md). The short version:
 
 **Why a sportsbook is the reference.** Books like Pinnacle take sharp money all day and move their lines until they stop losing. Their price, with the margin removed, is the best public estimate of a game's probability. The tool treats it as the yardstick, not as the truth, and says so in every report. The calibration backtest is the only thing that will ever tell us whether Kalshi's own prices are biased.
 
-**Removing the vig.** A book's two moneyline prices imply probabilities that sum to more than one; the excess is the margin. Dividing each by the total (`multiplicative`) is the common fix, but books shade long shots more than favorites, so after that fix the long shot still looks too likely. The default here is the `power` method: raise each raw probability to the power that makes them sum to one. That shrinks small probabilities more, which is the direction the bias calls for. For a `1.80 / 2.10` line the two methods differ by less than half a point; for `1.20 / 5.00` they differ by 1.6 points on the long shot, which is bigger than most "edges" the tool will ever print. So the table shows both (`fair` and `alt`) and names the method.
+**Removing the vig.** A book's moneyline prices imply probabilities that sum to more than one; the excess is the margin. Dividing each by the total (`multiplicative`) is the common fix, but books shade long shots more than favorites, so after that fix the long shot still looks too likely. The default here is the `power` method: raise each raw probability to the power that makes them sum to one. That shrinks small probabilities more, which is the direction the bias calls for. For a two-way `1.80 / 2.10` line the two methods differ by less than half a point; for `1.20 / 5.00` they differ by 1.6 points on the long shot, which is bigger than most "edges" the tool will ever print. Soccer is three-way: home, Draw, and away. The same two methods run on all three prices, and they still sum to one. So the table shows both (`fair` and `alt`) and names the method.
+
+**Soccer NO is not the other club.** On a two-way market, NO on one team is YES on the other. On EPL and La Liga, Kalshi lists a third contract, `TIE`. YES on a club is that club winning in 90 minutes plus stoppage. NO on that club is Draw or the other club, so its fair probability is `1 − q_club`, which equals `q_Draw + q_other`. YES on `TIE` is the de-vigged Draw; NO on `TIE` is either club winning. Pricing a soccer club as if the Draw did not exist would treat every draw as a loss for both YES sides and invent edges.
+
+**NHL books are not all the same market.** Kalshi `KXNHLGAME` pays the winner including overtime and the shootout, and the series has no Tie contract. US books typically quote that two-way moneyline. EU books, including Pinnacle on some cards, often quote regulation 1X2 with a Draw. Compare keeps only books that priced the two clubs and did not price a Draw. If Pinnacle's NHL line is three-way, the report falls back to the median of the two-way books.
 
 **Which book.** `--reference pinnacle` (default) uses Pinnacle's line when the capture has it (that needs `--regions us,eu` on the odds run; Pinnacle is listed under `eu`) and falls back to the median of the other books otherwise. `--reference median` always uses the median. A median is robust to one book's stale line.
 
@@ -69,7 +83,7 @@ Pre-event quotes are cached in the `pre_event_prices` table, one request per mar
 
 **What the columns mean.** `brkeven` is `(ask + fee per contract) / payout`, the win probability you need just to get your money back. `fair` is the de-vigged reference probability. `edge` is `fair − brkeven` in probability points, `ev/ct` is the same thing in dollars per contract, and `roi` is `ev / cost`. A negative number is the normal case: a Kalshi contract that looks a point cheaper than the book's raw price is usually still a little expensive once the vig is removed and the fee is added. The tool prints that without drama.
 
-**Matching games.** A Kalshi event ticker like `KXNFLGAME-26NOV08CINATL` or `KXNBAGAME-26NOV27ATLBOS` carries the game date (US Eastern) and two team codes run together. The codes are not fixed width (`GB`, `KC`, `LA`, `LAC`, `LAR` on the NFL side; NBA clubs currently use three-letter codes such as `LAL`, `LAC`, `GSW`, `NYK`), so the parser tries every split against the checked-in alias table (`config/teams/nfl.json` or `config/teams/nba.json`) and uses the contract tickers (`...-CIN`, `...-ATL`) to settle anything ambiguous. A sportsbook game matches when it has the same two teams and its kickoff falls on that date in US Eastern time. Exactly one candidate is a match; zero or several are reported as unmatched, never guessed. `close_time` is never used: on an open market it can sit days after kickoff. Checked against 505 real events: all parse, and a Thursday night ticker (`26AUG06`) lines up with a 00:00Z Friday kickoff, which confirms the Eastern-date rule.
+**Matching games.** A Kalshi event ticker like `KXNFLGAME-26NOV08CINATL`, `KXNHLGAME-26DEC26UTALA`, or `KXEPLGAME-26DEC27CRYARS` carries the game date (US Eastern) and two team codes run together. The codes are not fixed width (`GB`, `KC`, `LA` on the NFL side; NHL uses `LA`, `NJ`, `SJ`, `TB`; soccer uses three-letter club codes such as `LFC`, `CFC`, `RMA`). The parser tries every split against the checked-in alias table and uses the contract tickers to settle anything ambiguous. Soccer events also list `...-TIE`; that code is ignored when splitting the ticker. A sportsbook game matches when it has the same two teams and its kickoff falls on that date in US Eastern time. Odds API names are folded for accents and a short alias list (`Alavés` / `Alaves`, `Tottenham` / `Tottenham Hotspur`). Exactly one candidate is a match; zero or several are reported as unmatched, never guessed. `close_time` is never used: on an open market it can sit days after kickoff. La Liga ticker dates were checked against late Spanish kickoffs whose Madrid calendar date is the next day: the ticker still matches the US Eastern date of kickoff.
 
 **Time gap and live games.** The report prints how far apart the Kalshi snapshot and the odds capture were and flags `STALE` past `--max-gap-minutes` (default 15). An "edge" between a line from noon and a price from 3 pm is just line movement. Games that have already kicked off are listed but not priced: in-play book lines and Kalshi's live market move at different speeds, so a gap between them is lag. `--include-live` prices them anyway, tagged `IN PLAY`.
 
@@ -183,17 +197,29 @@ python -m kalshi_edge.collect --series KXNFLGAME --mode snapshot  # free
 python -m kalshi_edge.compare --series KXNFLGAME
 ```
 
-NBA game winners use the same three commands with a different sport and team table. Because the NBA plays most nights, run this whenever you run the non-sports scan, not only on NFL Sundays:
+The other four sports use the same three commands. `--series` is enough; `--teams` is only needed to override the table.
 
 ```bash
-python -m kalshi_edge.odds --sport basketball_nba                # 2 credits, one call
-python -m kalshi_edge.collect --series KXNBAGAME --mode snapshot  # free
-python -m kalshi_edge.compare --series KXNBAGAME --teams config/teams/nba.json --json compare-nba.json
+python -m kalshi_edge.odds --sport basketball_nba                # 2 credits
+python -m kalshi_edge.collect --series KXNBAGAME --mode snapshot
+python -m kalshi_edge.compare --series KXNBAGAME --json compare-nba.json
+
+python -m kalshi_edge.odds --sport icehockey_nhl
+python -m kalshi_edge.collect --series KXNHLGAME --mode snapshot
+python -m kalshi_edge.compare --series KXNHLGAME --json compare-nhl.json
+
+python -m kalshi_edge.odds --sport soccer_epl
+python -m kalshi_edge.collect --series KXEPLGAME --mode snapshot
+python -m kalshi_edge.compare --series KXEPLGAME --json compare-epl.json
+
+python -m kalshi_edge.odds --sport soccer_spain_la_liga
+python -m kalshi_edge.collect --series KXLALIGAGAME --mode snapshot
+python -m kalshi_edge.compare --series KXLALIGAGAME --json compare-laliga.json
 ```
 
-The order matters only in that the two captures should be close together; `compare` prints the gap and flags it when it is wide. `compare` makes no network calls, so you can rerun it with `--devig multiplicative`, `--reference median` or `--contracts 10` as often as you like against the same captures. Snapshot runs also build the price history the roadmap's second calibration view will use.
+The order matters only in that the two captures should be close together; `compare` prints the gap and flags it when it is wide. `compare` makes no network calls, so you can rerun it with `--devig multiplicative`, `--reference median` or `--contracts 10` as often as you like against the same captures. Snapshot runs also build the price history the roadmap's second calibration view will use. `--include-live` stays off unless you pass it.
 
-Each sport costs two credits per capture (`us,eu`). The free tier is 500 a month, which covers a daily NFL capture, a twice-weekly NBA capture, and plenty of slack. Do not call the same sport twice in one run.
+Each sport costs two credits per capture (`us,eu`). The free tier is 500 a month. Capturing all five sports once is 10 credits. A daily five-sport capture is about 300 credits, which still leaves slack; capturing the same sport twice in one run does not.
 
 **Once a day, for anything that is not a game: the non-sports scan.**
 
@@ -240,7 +266,7 @@ python -m kalshi_edge.collect --series KXNFLGAME KXNFLANYTD --mode snapshot
 # Finalized markets and their results, including the historical archive.
 python -m kalshi_edge.collect --series KXNFLGAME --mode settled
 
-# Series list from a JSON file: {"series": ["KXNFLGAME", "KXNFLANYTD", "KXNBAGAME"]}
+# Series list from a JSON file: NFL, NBA, NHL, EPL, and La Liga game winners
 python -m kalshi_edge.collect --config config/series.example.json --mode snapshot
 
 # Calibration of the settled markets collected above. The first run fetches
@@ -257,16 +283,22 @@ Useful collector flags: `--db PATH`, `--min-interval SECONDS`, `--limit N` (page
 # Sportsbook moneylines from US books plus Pinnacle (2 credits per sport). Needs ODDS_API_KEY.
 python -m kalshi_edge.odds --sport americanfootball_nfl --regions us,eu
 python -m kalshi_edge.odds --sport basketball_nba --regions us,eu
+python -m kalshi_edge.odds --sport icehockey_nhl --regions us,eu
+python -m kalshi_edge.odds --sport soccer_epl --regions us,eu
+python -m kalshi_edge.odds --sport soccer_spain_la_liga --regions us,eu
 
 # Compare the newest Kalshi snapshot with the newest odds capture. No network.
 python -m kalshi_edge.compare --series KXNFLGAME
-python -m kalshi_edge.compare --series KXNBAGAME --teams config/teams/nba.json --json compare-nba.json
+python -m kalshi_edge.compare --series KXNBAGAME --json compare-nba.json
+python -m kalshi_edge.compare --series KXNHLGAME --json compare-nhl.json
+python -m kalshi_edge.compare --series KXEPLGAME --json compare-epl.json
+python -m kalshi_edge.compare --series KXLALIGAGAME --json compare-laliga.json
 
 # Same, with the other de-vig method, a median of the books, a fixed order size, and a JSON copy.
 python -m kalshi_edge.compare --series KXNFLGAME --devig multiplicative --reference median --contracts 10 --json compare.json
 ```
 
-Odds flags: `--sport KEY`, `--regions us,eu`, `--min-remaining N`, `--db PATH`, `--base-url URL`. Compare flags: `--devig power|multiplicative`, `--reference pinnacle|median`, `--budget DOLLARS` or `--contracts N`, `--max-gap-minutes M`, `--include-live`, `--teams PATH`, `--json PATH`.
+Odds flags: `--sport KEY`, `--regions us,eu`, `--min-remaining N`, `--db PATH`, `--base-url URL`. Compare flags: `--devig power|multiplicative`, `--reference pinnacle|median`, `--budget DOLLARS` or `--contracts N`, `--max-gap-minutes M`, `--include-live` (off by default), `--teams PATH` (optional; `--series` picks the table), `--json PATH`.
 
 ```bash
 # Daily non-sports list. No key. Weather and CPI are modeled; jobs, claims, and the Fed are price only.
@@ -486,7 +518,7 @@ WHERE series_ticker = 'KXNFLGAME'
 pytest
 ```
 
-The tests parse fixture payloads (a candlestick history, an Open-Meteo previous-run payload, and an Odds API response in `tests/fixtures/`) and talk to fake HTTP sessions. They call neither Kalshi, nor The Odds API, nor the National Weather Service, nor Open-Meteo, nor the Cleveland Fed. The fee tests check the formula against the worked examples in Kalshi's fee schedule; the de-vig and EV tests check the worked examples in the design doc; the client tests trigger failures with a fake key and assert it never appears in an exception or a log line; the compare test runs the whole pipeline on a fixture database and checks the printed table. The scan tests check the temperature brackets, the fitted error and the guard that keeps a huge weather gap out of the ranked list, the nowcast parser on a small chart, and a full report built from fake pages, including the case where nothing clears the fee.
+The tests parse fixture payloads (a candlestick history, an Open-Meteo previous-run payload, and an Odds API response in `tests/fixtures/`) and talk to fake HTTP sessions. They call neither Kalshi, nor The Odds API, nor the National Weather Service, nor Open-Meteo, nor the Cleveland Fed. The fee tests check the formula against the worked examples in Kalshi's fee schedule; the de-vig and EV tests check the worked examples in the design doc, including a three-way soccer line; the client tests trigger failures with a fake key and assert it never appears in an exception or a log line; the compare tests run the pipeline on fixture databases for NFL, NBA, NHL, EPL, and La Liga. The scan tests check the temperature brackets, the fitted error and the guard that keeps a huge weather gap out of the ranked list, the nowcast parser on a small chart, and a full report built from fake pages, including the case where nothing clears the fee. The dashboard tests build a sports-only page from several `--compare` files with no `--scan`.
 
 `ruff check .` and `pytest` run in GitHub Actions on every push and pull request, along with `gitleaks` for committed secrets. `.pre-commit-config.yaml` runs the same secret scan locally for anyone who installs [pre-commit](https://pre-commit.com).
 

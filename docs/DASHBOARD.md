@@ -5,7 +5,7 @@
 ```bash
 python -m kalshi_edge.scan --json scan.json
 python -m kalshi_edge.compare --series KXNFLGAME --json compare.json
-python -m kalshi_edge.compare --series KXNBAGAME --teams config/teams/nba.json --json compare-nba.json
+python -m kalshi_edge.compare --series KXNBAGAME --json compare-nba.json
 python -m kalshi_edge.calibrate --series KXNFLGAME --json calibration.json
 
 python -m kalshi_edge.dashboard \
@@ -17,7 +17,22 @@ python -m kalshi_edge.dashboard \
   --out dashboard.html
 ```
 
-Every input is optional, as long as there is at least one. A panel with no input says which command produces it. `--compare` and `--calibration` can be repeated, one per series.
+Every input is optional, as long as there is at least one. `--compare` and `--calibration` can be repeated, one per series.
+
+A sports-only page needs no `--scan`. Pass one or more `--compare` reports and the page shows a sports summary plus each series, without empty weather, CPI, or calibration panels:
+
+```bash
+python -m kalshi_edge.dashboard \
+  --compare compare.json \
+  --compare compare-nba.json \
+  --compare compare-nhl.json \
+  --compare compare-epl.json \
+  --compare compare-laliga.json \
+  --db data/kalshi.db \
+  --out dashboard.html
+```
+
+When `--scan` is supplied, the weather and CPI panels stay, including the `market_gate()` weather ranking brake and the CPI `ECON_DISAGREE_GAP` VERIFY flag from the scan report. The dashboard never recomputes those gates.
 
 ## What is on the page
 
@@ -26,7 +41,8 @@ Every input is optional, as long as there is at least one. A panel with no input
 | Freshness chips | all inputs | How old each input was when the page was built: Fresh, Stale, Not supplied, or Clock mismatch |
 | Tiles | all inputs | Sides clearing costs, the median clearing edge, sides above the sportsbook's fair price, Brier score, markets on disk |
 | Non-sports scan | `scan --json` | Every modeled side (sortable, searchable, filtered to "clears costs" by default), the economic releases, the short-dated list, and the run's notes and caveats. Settlement times follow `--tz` |
-| Sportsbook comparison | `compare --json` | Each priced side with break-even, fair, alt fair, edge, EV, and ROI. The capture gap, with a STALE banner when it is past the limit |
+| Sports summary | one or more `compare --json` | Per series: matched events, priced sides, sides above fair, unmatched, in play, and whether the capture gap is STALE. Built for a phone screenshot |
+| Sportsbook comparison | `compare --json` | Each priced side with break-even, fair, alt fair, edge, EV, and ROI. The capture gap, with a STALE banner when it is past the limit. Soccer reports include the Tie contract |
 | Calibration | `calibrate --json` | A reliability diagram (price against realized YES rate, with Wilson 95% intervals) next to the bucket table |
 | Data on disk | `--db` | Per series: markets, open, settled, snapshot runs, last snapshot and its age, fee schedule. Sportsbook captures per sport |
 
@@ -78,11 +94,13 @@ set -euo pipefail
 python -m kalshi_edge.collect --config config/series.example.json --mode snapshot
 python -m kalshi_edge.scan --json scan.json
 python -m kalshi_edge.odds --sport basketball_nba
-python -m kalshi_edge.compare --series KXNBAGAME --teams config/teams/nba.json --json compare-nba.json
+python -m kalshi_edge.compare --series KXNBAGAME --json compare-nba.json
 python -m kalshi_edge.dashboard --scan scan.json --compare compare-nba.json --db data/kalshi.db --out dashboard.html
 ```
 
-The non-sports list stays in `scan.json`. Sportsbook sides are added with `--compare`, which can be repeated: one file per series. Run the NBA capture on the same mornings as the scan, not only on NFL game days. Add a second `--compare compare.json` after an NFL `odds` and `compare` run, and `--calibration` after the weekly `calibrate` run. Leaving last week's `calibration.json` in place is fine. Its chip turns to Stale after eight days.
+The non-sports list stays in `scan.json`. Sportsbook sides are added with `--compare`, which can be repeated: one file per series. On a sports-only morning, omit `--scan` and pass every compare file you built. `--calibration` after the weekly `calibrate` run is optional. Leaving last week's `calibration.json` in place is fine. Its chip turns to Stale after eight days.
+
+The layout wraps on a narrow screen: tiles shrink, tables scroll sideways, and the sports summary sits at the top so a phone screenshot still shows which sports were compared.
 
 ## What it does not do
 

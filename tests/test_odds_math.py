@@ -41,6 +41,22 @@ def test_two_way_examples_from_design_doc():
     assert devig_power(["1.20", "5.00"])[1] == pytest.approx(0.1777, abs=5e-5)
 
 
+def test_three_way_soccer_devig_worked_example():
+    # Home 2.10, Draw 3.40, Away 3.50. Raw implied: 0.4762, 0.2941, 0.2857; V ≈ 1.056.
+    odds = ["2.10", "3.40", "3.50"]
+    multiplicative = devig_multiplicative(odds)
+    power = devig_power(odds)
+    assert math.fsum(multiplicative) == pytest.approx(1.0, abs=1e-12)
+    assert math.fsum(power) == pytest.approx(1.0, abs=1e-12)
+    assert multiplicative == pytest.approx([0.4509, 0.2785, 0.2706], abs=5e-5)
+    # Power shrinks the two longer prices more than the favorite.
+    assert power[0] > multiplicative[0]
+    assert power[1] < multiplicative[1]
+    assert power[2] < multiplicative[2]
+    # NO on the home club is Draw or away, which is 1 - q_home after de-vig.
+    assert 1.0 - power[0] == pytest.approx(power[1] + power[2], abs=1e-12)
+
+
 @pytest.mark.parametrize("odds", [["1.80", "2.10"], ["1.20", "5.00"], ["2.5", "3.4", "2.9"], ["1.01", "15"]])
 def test_devigged_probabilities_sum_to_one(odds):
     for method in ("power", "multiplicative"):
