@@ -110,6 +110,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "  python -m kalshi_edge.odds --sport americanfootball_nfl\n"
             "  python -m kalshi_edge.odds --sport americanfootball_nfl --regions us\n"
             "  python -m kalshi_edge.odds --sport basketball_nba\n"
+            "  python -m kalshi_edge.odds --sport icehockey_nhl\n"
+            "  python -m kalshi_edge.odds --sport soccer_epl\n"
+            "  python -m kalshi_edge.odds --sport soccer_spain_la_liga\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

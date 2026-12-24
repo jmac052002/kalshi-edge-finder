@@ -56,7 +56,7 @@ from kalshi_edge.sportsbook.match import (
     parse_iso_utc,
 )
 from kalshi_edge.sportsbook.parse import SOURCE
-from kalshi_edge.sportsbook.teams import DEFAULT_TABLE_PATH, TeamTable
+from kalshi_edge.sportsbook.teams import TeamTable, table_path_for_series
 from kalshi_edge.store import MarketStore
 
 logger = logging.getLogger(__name__)
@@ -79,6 +79,19 @@ _SPORT_CAVEATS = {
     ),
     "basketball_nba": (
         "NBA games do not end in a tie: they play overtime until there is a winner"
+    ),
+    "icehockey_nhl": (
+        "NHL games do not end in a tie: overtime and the shootout decide a winner. "
+        "EU books often quote regulation 1X2 with a Draw; those three-way lines are skipped "
+        "because Kalshi KXNHLGAME pays the winner including overtime"
+    ),
+    "soccer_epl": (
+        "EPL is three-way: home, Draw, and away after 90 minutes plus stoppage. "
+        "NO on a club is Draw or the other club; YES on TIE is the Draw"
+    ),
+    "soccer_spain_la_liga": (
+        "La Liga is three-way: home, Draw, and away after 90 minutes plus stoppage. "
+        "NO on a club is Draw or the other club; YES on TIE is the Draw"
     ),
 }
 
@@ -222,6 +235,48 @@ def load_odds(
     return captured_at, list(events.values()), prices, updated, len(rows)
 
 
+DRAW_OUTCOME_ALIASES = ("Draw", "Tie", "draw", "tie")
+
+
+def _canonical_book(book: dict[str, Decimal], table: TeamTable) -> dict[str, Decimal]:
+    """Rewrite sportsbook outcome labels onto the table's canonical club names."""
+    mapped: dict[str, Decimal] = {}
+    for outcome, price in book.items():
+        if outcome in DRAW_OUTCOME_ALIASES or outcome == table.draw_outcome:
+            mapped[table.draw_outcome] = price
+            continue
+        mapped[table.canonical_name(outcome) or outcome] = price
+    return mapped
+
+
+def _two_way_books(
+    books: dict[str, dict[str, Decimal]], team: str, other: str, table: TeamTable
+) -> dict[str, dict[str, Decimal]]:
+    """Books that priced both clubs and did not also price a Draw.
+
+    NHL h2h on EU books is often regulation 1X2. Kalshi's NHL game-winner
+    pays the winner including overtime, so a three-way regulation line is
+    the wrong market and is left out.
+    """
+    usable = {}
+    for key, raw in books.items():
+        book = _canonical_book(raw, table)
+        if team in book and other in book and table.draw_outcome not in book:
+            usable[key] = book
+    return usable
+
+
+def _three_way_books(
+    books: dict[str, dict[str, Decimal]], home: str, away: str, table: TeamTable
+) -> dict[str, dict[str, Decimal]]:
+    usable = {}
+    for key, raw in books.items():
+        book = _canonical_book(raw, table)
+        if home in book and away in book and table.draw_outcome in book:
+            usable[key] = book
+    return usable
+
+
 def fair_probabilities(
     books: dict[str, dict[str, Decimal]],
     team: str,
@@ -229,6 +284,7 @@ def fair_probabilities(
     *,
     reference: Reference,
     method: DevigMethod,
+    table: TeamTable,
 ) -> tuple[float, str, int] | None:
     """De-vigged probability that ``team`` wins, the reference used, and the book count.
 
@@ -237,9 +293,7 @@ def fair_probabilities(
     other bookmaker's de-vigged price. On a two-way market the medians of
     the two sides sum to one, so the NO side is just ``1 - q``.
     """
-    two_way = {
-        key: book for key, book in books.items() if team in book and other in book
-    }
+    two_way = _two_way_books(books, team, other, table)
     if reference == PINNACLE and PINNACLE in two_way:
         q = devig([two_way[PINNACLE][team], two_way[PINNACLE][other]], method)[0]
         return q, PINNACLE, len(two_way)
@@ -248,6 +302,43 @@ def fair_probabilities(
         return None
     qs = [devig([book[team], book[other]], method)[0] for book in others]
     return statistics.median(qs), f"median of {len(others)} books", len(two_way)
+
+
+def fair_three_way(
+    books: dict[str, dict[str, Decimal]],
+    home: str,
+    away: str,
+    table: TeamTable,
+    *,
+    reference: Reference,
+    method: DevigMethod,
+) -> tuple[dict[str, float], str, int] | None:
+    """De-vigged home / Draw / away probabilities, the reference used, and the book count.
+
+    Each usable book must quote all three outcomes. Pinnacle is used when
+    present. The median takes the median of each outcome across the other
+    books and then renormalizes so the three still sum to one: independent
+    medians of a three-way market need not.
+    """
+    three_way = _three_way_books(books, home, away, table)
+    order = (home, table.draw_outcome, away)
+
+    def triple(book: dict[str, Decimal]) -> list[float]:
+        return devig([book[name] for name in order], method)
+
+    if reference == PINNACLE and PINNACLE in three_way:
+        qs = triple(three_way[PINNACLE])
+        return dict(zip(order, qs, strict=True)), PINNACLE, len(three_way)
+    others = [book for key, book in three_way.items() if key != PINNACLE]
+    if not others:
+        return None
+    columns = list(zip(*(triple(book) for book in others), strict=True))
+    medians = [statistics.median(column) for column in columns]
+    total = sum(medians)
+    if total <= 0:
+        return None
+    normalized = [value / total for value in medians]
+    return dict(zip(order, normalized, strict=True)), f"median of {len(others)} books", len(three_way)
 
 
 def _other_method(method: DevigMethod) -> DevigMethod:
@@ -274,24 +365,59 @@ def build_event_report(
     reference_updated: str | None = None
     book_count = 0
     event = match.event
+    home = table.canonical_name(event.home_team) or event.home_team
+    away = table.canonical_name(event.away_team) or event.away_team
+    clubs = frozenset({home, away})
+    three = None
+    three_alt = None
+    if table.three_way:
+        three = fair_three_way(books, home, away, table, reference=reference, method=method)
+        three_alt = fair_three_way(books, home, away, table, reference=reference, method=_other_method(method))
     for contract in sorted(contracts, key=lambda c: c.ticker):
-        try:
-            team = table.name(contract.code)
-        except ValueError as exc:
-            skipped.append(f"{contract.ticker}: {exc}")
-            continue
-        if team not in event.teams:
-            skipped.append(f"{contract.ticker}: {team} is not in this game")
-            continue
-        other = next(iter(event.teams - {team}))
-        primary = fair_probabilities(books, team, other, reference=reference, method=method)
-        alternate = fair_probabilities(books, team, other, reference=reference, method=_other_method(method))
-        if primary is None or alternate is None:
-            skipped.append(f"{contract.ticker}: no bookmaker priced both teams")
-            continue
-        q_yes, reference_used, book_count = primary
-        q_alt = alternate[0]
+        if table.is_draw_code(contract.code):
+            team = "Tie"
+            if three is None or three_alt is None:
+                skipped.append(f"{contract.ticker}: no bookmaker priced home, Draw, and away")
+                continue
+            probs, reference_used, book_count = three
+            alt_probs = three_alt[0]
+            q_yes = probs[table.draw_outcome]
+            q_alt = alt_probs[table.draw_outcome]
+        else:
+            try:
+                team = table.name(contract.code)
+            except ValueError as exc:
+                skipped.append(f"{contract.ticker}: {exc}")
+                continue
+            if team not in clubs:
+                skipped.append(f"{contract.ticker}: {team} is not in this game")
+                continue
+            other = next(iter(clubs - {team}))
+            if table.three_way:
+                if three is None or three_alt is None:
+                    skipped.append(f"{contract.ticker}: no bookmaker priced home, Draw, and away")
+                    continue
+                probs, reference_used, book_count = three
+                alt_probs = three_alt[0]
+                q_yes = probs[team]
+                q_alt = alt_probs[team]
+            else:
+                primary = fair_probabilities(
+                    books, team, other, reference=reference, method=method, table=table
+                )
+                alternate = fair_probabilities(
+                    books, team, other, reference=reference, method=_other_method(method), table=table
+                )
+                if primary is None or alternate is None:
+                    skipped.append(f"{contract.ticker}: no bookmaker priced both teams")
+                    continue
+                q_yes, reference_used, book_count = primary
+                q_alt = alternate[0]
         reference_updated = book_updated.get(PINNACLE) if reference_used == PINNACLE else None
+        # NO on a club is every other result: the other club on a two-way
+        # market, Draw or the other club on a three-way market. 1 - q_yes
+        # is that complementary probability in both cases, because the
+        # de-vigged outcomes of one market sum to one.
         for side, price, q, alt in (
             ("YES", contract.yes_ask, q_yes, q_alt),
             ("NO", contract.no_ask, 1.0 - q_yes, 1.0 - q_alt),
@@ -401,7 +527,10 @@ def run(
     now_ts = parse_iso_utc(now)
 
     matched = match_events(
-        [KalshiEvent(ticker, frozenset(c.code for c in cs)) for ticker, cs in kalshi_events.items()],
+        [
+            KalshiEvent(ticker, table.club_codes(frozenset(c.code for c in cs)))
+            for ticker, cs in kalshi_events.items()
+        ],
         sportsbook_events,
         table,
     )
@@ -566,7 +695,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "  python -m kalshi_edge.compare --series KXNFLGAME\n"
             "  python -m kalshi_edge.compare --series KXNFLGAME --devig multiplicative --reference median\n"
             "  python -m kalshi_edge.compare --series KXNFLGAME --contracts 10 --json out.json\n"
-            "  python -m kalshi_edge.compare --series KXNBAGAME --teams config/teams/nba.json --json compare-nba.json\n"
+            "  python -m kalshi_edge.compare --series KXNBAGAME --json compare-nba.json\n"
+            "  python -m kalshi_edge.compare --series KXNHLGAME --json compare-nhl.json\n"
+            "  python -m kalshi_edge.compare --series KXEPLGAME --json compare-epl.json\n"
+            "  python -m kalshi_edge.compare --series KXLALIGAGAME --json compare-laliga.json\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -575,8 +707,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--teams",
         type=Path,
-        default=DEFAULT_TABLE_PATH,
-        help="Team alias table JSON; also names the Odds API sport (default: config/teams/nfl.json).",
+        default=None,
+        help=(
+            "Team alias table JSON; also names the Odds API sport. "
+            "When omitted, the table is chosen from --series "
+            "(KXNFLGAME, KXNBAGAME, KXNHLGAME, KXEPLGAME, KXLALIGAGAME)."
+        ),
     )
     parser.add_argument("--devig", choices=DEVIG_METHODS, default="power", help="Vig removal method (default: power).")
     parser.add_argument(
@@ -624,7 +760,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(code) if isinstance(code, int) else 2
     try:
         (series_ticker,) = normalize_series([args.series])
-        table = TeamTable.load(args.teams)
+        table = TeamTable.load(args.teams if args.teams is not None else table_path_for_series(series_ticker))
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

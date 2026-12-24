@@ -1,0 +1,39 @@
+{
+  "sport_key": "soccer_epl",
+  "series_ticker": "KXEPLGAME",
+  "three_way": true,
+  "draw_code": "TIE",
+  "draw_outcome": "Draw",
+  "comment": "Kalshi KXEPLGAME ticker codes for each club, keyed by the full name The Odds API prints. Codes observed on 120 open and 80 settled 2026-27 events as of 2026-12-24. Each event has three contracts: the two clubs and TIE. Soccer h2h on The Odds API is Home / Draw / Away. Aliases cover Kalshi's shorter yes_sub_title labels and common sportsbook shortenings. Settlement is 90 minutes plus stoppage, not extra time.",
+  "teams": {
+    "Arsenal": ["ARS"],
+    "Aston Villa": ["AVL"],
+    "AFC Bournemouth": ["BOU"],
+    "Brentford": ["BRE"],
+    "Brighton and Hove Albion": ["BRI"],
+    "Chelsea": ["CFC"],
+    "Coventry City": ["COV"],
+    "Crystal Palace": ["CRY"],
+    "Everton": ["EVE"],
+    "Fulham": ["FUL"],
+    "Hull City": ["HUL"],
+    "Ipswich Town": ["IPS"],
+    "Leeds United": ["LEE"],
+    "Liverpool": ["LFC"],
+    "Manchester City": ["MCI"],
+    "Manchester United": ["MUN"],
+    "Newcastle United": ["NEW"],
+    "Nottingham Forest": ["NFO"],
+    "Sunderland": ["SUN"],
+    "Tottenham Hotspur": ["TOT"]
+  },
+  "aliases": {
+    "Bournemouth": "AFC Bournemouth",
+    "Brighton": "Brighton and Hove Albion",
+    "Brighton & Hove Albion": "Brighton and Hove Albion",
+    "Coventry": "Coventry City",
+    "Newcastle": "Newcastle United",
+    "Tottenham": "Tottenham Hotspur",
+    "Spurs": "Tottenham Hotspur"
+  }
+}

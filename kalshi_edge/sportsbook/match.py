@@ -99,7 +99,9 @@ def match_events(
     for event in sportsbook_events:
         if event.sport_key != table.sport_key:
             continue
-        by_teams.setdefault(event.teams, []).append(event)
+        home = table.canonical_name(event.home_team) or event.home_team
+        away = table.canonical_name(event.away_team) or event.away_team
+        by_teams.setdefault(frozenset({home, away}), []).append(event)
 
     for kalshi in sorted(kalshi_events, key=lambda e: e.event_ticker):
         try:

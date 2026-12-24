@@ -919,13 +919,21 @@ def render_health(health: Health | None, data: DashboardData) -> str:
 # ---------------------------------------------------------------------------
 
 
+def sports_only(data: DashboardData) -> bool:
+    """True when the page is a sportsbook board: compares supplied, no scan."""
+    return data.scan is None and bool(data.compares)
+
+
 def input_freshness(data: DashboardData) -> list[Freshness]:
-    items = [
-        freshness(
-            "Scan", data.scan.get("generated_at") if data.scan is not None else None, data.built_at, data.stale_hours
+    hide_missing = sports_only(data)
+    items: list[Freshness] = []
+    if data.scan is not None or not hide_missing:
+        items.append(
+            freshness(
+                "Scan", data.scan.get("generated_at") if data.scan is not None else None, data.built_at, data.stale_hours
+            )
         )
-    ]
-    if not data.compares:
+    if not data.compares and not hide_missing:
         items.append(freshness("Sportsbook comparison", None, data.built_at, data.stale_hours))
     for report in data.compares:
         items.append(
@@ -936,7 +944,7 @@ def input_freshness(data: DashboardData) -> list[Freshness]:
                 data.stale_hours,
             )
         )
-    if not data.calibrations:
+    if not data.calibrations and not hide_missing:
         items.append(freshness("Calibration", None, data.built_at, data.calibration_stale_days * 24))
     for report in data.calibrations:
         items.append(
@@ -947,14 +955,15 @@ def input_freshness(data: DashboardData) -> list[Freshness]:
                 data.calibration_stale_days * 24,
             )
         )
-    items.append(
-        freshness(
-            "Price snapshots",
-            data.health.last_snapshot if data.health is not None else None,
-            data.built_at,
-            data.stale_hours,
+    if data.health is not None or not hide_missing:
+        items.append(
+            freshness(
+                "Price snapshots",
+                data.health.last_snapshot if data.health is not None else None,
+                data.built_at,
+                data.stale_hours,
+            )
         )
-    )
     return items
 
 
@@ -984,14 +993,25 @@ def render_tiles(data: DashboardData) -> str:
                 f"{len(clean):,} carry no flag",
             )
         )
-    for report in data.compares:
-        edges = [as_float(as_dict(side.get("evaluation")).get("edge")) for _, side in compare_sides(report)]
-        known = [edge for edge in edges if edge is not None]
-        positive = sum(1 for edge in known if edge > 0)
-        sub = f"of {len(known):,} priced sides"
-        if report.get("stale") is True:
-            sub += ", captures STALE"
-        tiles.append(tile(f"{report.get('series_ticker') or 'Sportsbook'} sides above fair", f"{positive:,}", sub))
+    if data.compares:
+        all_edges: list[float] = []
+        stale_any = False
+        for report in data.compares:
+            edges = [as_float(as_dict(side.get("evaluation")).get("edge")) for _, side in compare_sides(report)]
+            known = [edge for edge in edges if edge is not None]
+            all_edges.extend(known)
+            stale_any = stale_any or report.get("stale") is True
+            positive = sum(1 for edge in known if edge > 0)
+            sub = f"of {len(known):,} priced sides"
+            if report.get("stale") is True:
+                sub += ", captures STALE"
+            tiles.append(tile(f"{report.get('series_ticker') or 'Sportsbook'} sides above fair", f"{positive:,}", sub))
+        if len(data.compares) > 1:
+            positive = sum(1 for edge in all_edges if edge > 0)
+            sub = f"of {len(all_edges):,} priced sides across {len(data.compares)} sports"
+            if stale_any:
+                sub += ", at least one capture STALE"
+            tiles.insert(0, tile("All sports sides above fair", f"{positive:,}", sub))
     for report in data.calibrations:
         brier, base = as_float(report.get("brier")), as_float(report.get("base_rate_brier"))
         tiles.append(
@@ -1023,23 +1043,89 @@ def content_security_policy() -> str:
     )
 
 
+def render_sports_summary(data: DashboardData) -> str:
+    """One table covering every supplied compare report, for a phone screenshot."""
+    if not data.compares:
+        return ""
+    rows = []
+    total_sides = 0
+    total_above = 0
+    for report in data.compares:
+        pairs = compare_sides(report)
+        edges = [as_float(as_dict(side.get("evaluation")).get("edge")) for _, side in pairs]
+        known = [edge for edge in edges if edge is not None]
+        above = sum(1 for edge in known if edge > 0)
+        total_sides += len(known)
+        total_above += above
+        matched = len(as_list(report.get("events")))
+        unmatched = len(as_list(report.get("unmatched")))
+        live = len(as_list(report.get("live_skipped")))
+        stale = "STALE" if report.get("stale") is True else "ok"
+        rows.append(
+            "<tr>"
+            f"<td><span class=\"tick\">{esc(report.get('series_ticker'))}</span></td>"
+            f"<td>{esc(report.get('sport_key'))}</td>"
+            f"{num_cell(matched, fmt_int(matched))}"
+            f"{num_cell(len(known), fmt_int(len(known)))}"
+            f"{num_cell(above, fmt_int(above))}"
+            f"{num_cell(unmatched, fmt_int(unmatched))}"
+            f"{num_cell(live, fmt_int(live))}"
+            f"<td>{esc(stale)}</td>"
+            "</tr>"
+        )
+    head = (
+        th("Series")
+        + th("Sport")
+        + th("Matched", right=True, first="desc")
+        + th("Priced sides", right=True, first="desc")
+        + th("Above fair", right=True, first="desc")
+        + th("Unmatched", right=True, first="desc")
+        + th("In play", right=True, first="desc")
+        + th("Gap", sortable=False)
+    )
+    verdict = (
+        f"{total_above:,} of {total_sides:,} priced sides sit above the sportsbook's fair price after fees, "
+        f"across {len(data.compares)} comparison report{'s' if len(data.compares) != 1 else ''}."
+    )
+    return (
+        '<section class="card" id="sports-summary"><h2>Sports summary</h2>'
+        f"<p>{esc(verdict)}</p>"
+        '<p class="small muted">A positive edge means cheaper than one sportsbook\'s view after fees. '
+        "It does not mean a sure thing. Games already underway are listed in each sport and not priced "
+        "unless that compare run used --include-live.</p>"
+        f'<div class="scroll"><table class="sort" id="sports-summary-table"><thead><tr>{head}</tr></thead>'
+        f"<tbody>{''.join(rows)}</tbody></table></div></section>"
+    )
+
+
 def render_page(data: DashboardData) -> str:
     built_iso = data.built_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    hide_missing = sports_only(data)
     chips = "".join(
         f'<li class="chip"><span>{esc(item.label)}</span>{status_html(item.status, item.word)}'
         f'<span class="muted">{esc(item.detail)}</span></li>'
         for item in input_freshness(data)
     )
-    nav = ['<a href="#scan">Scan</a>']
-    nav += [
-        f'<a href="#compare-{i}-card">Sportsbook {esc(report.get("series_ticker"))}</a>'
-        for i, report in enumerate(data.compares)
-    ] or ['<a href="#compare">Sportsbook</a>']
-    nav += [
-        f'<a href="#calibration-{i}">Calibration {esc(report.get("series"))}</a>'
-        for i, report in enumerate(data.calibrations)
-    ] or ['<a href="#calibration">Calibration</a>']
-    nav.append('<a href="#health">Data on disk</a>')
+    nav: list[str] = []
+    if data.scan is not None or not hide_missing:
+        nav.append('<a href="#scan">Scan</a>')
+    if data.compares:
+        nav.append('<a href="#sports-summary">Sports summary</a>')
+        nav += [
+            f'<a href="#compare-{i}-card">Sportsbook {esc(report.get("series_ticker"))}</a>'
+            for i, report in enumerate(data.compares)
+        ]
+    elif not hide_missing:
+        nav.append('<a href="#compare">Sportsbook</a>')
+    if data.calibrations:
+        nav += [
+            f'<a href="#calibration-{i}">Calibration {esc(report.get("series"))}</a>'
+            for i, report in enumerate(data.calibrations)
+        ]
+    elif not hide_missing:
+        nav.append('<a href="#calibration">Calibration</a>')
+    if data.health is not None or not hide_missing:
+        nav.append('<a href="#health">Data on disk</a>')
     compare_html = "".join(render_compare(report, i, data) for i, report in enumerate(data.compares))
     if not data.compares:
         compare_html = (
@@ -1048,12 +1134,15 @@ def render_page(data: DashboardData) -> str:
             "</section>"
         )
     calibration_html = "".join(render_calibration(report, i, data) for i, report in enumerate(data.calibrations))
-    if not data.calibrations:
+    if not data.calibrations and not hide_missing:
         calibration_html = (
             '<section class="card" id="calibration"><h2>Calibration</h2>'
             f"{empty('No calibration report was supplied. Run: python -m kalshi_edge.calibrate --series KXNFLGAME --json calibration.json')}"
             "</section>"
         )
+    scan_html = render_scan(data.scan, data) if data.scan is not None or not hide_missing else ""
+    health_html = render_health(data.health, data) if data.health is not None or not hide_missing else ""
+    summary_html = render_sports_summary(data)
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en"><head><meta charset="utf-8">'
@@ -1073,7 +1162,7 @@ def render_page(data: DashboardData) -> str:
         f'<ul class="chips" aria-label="How fresh each input was">{chips}</ul>'
         f'<nav class="jump" aria-label="Sections">{"".join(nav)}</nav>'
         f"{render_tiles(data)}"
-        f"{render_scan(data.scan, data)}{compare_html}{calibration_html}{render_health(data.health, data)}"
+        f"{summary_html}{scan_html}{compare_html}{calibration_html}{health_html}"
         "<footer>Built by <code>python -m kalshi_edge.dashboard</code>. One file, no network requests, "
         "no cookies. Edges are model or sportsbook comparisons, not guarantees.</footer>"
         '</div><div id="tip" role="tooltip" hidden></div>'

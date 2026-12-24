@@ -635,3 +635,55 @@ def test_main_with_a_bad_input_exits_2_and_leaves_the_old_page(paths, tmp_path, 
     assert "does not look like a scan report" in capsys.readouterr().err
     assert main(["--db", str(tmp_path / "missing.db"), "--out", str(out)]) == 2
     assert out.read_text(encoding="utf-8") == "yesterday"
+
+
+def test_sports_only_dashboard_needs_no_scan_and_covers_several_compares(paths, tmp_path):
+    nfl = json.loads(paths["compare"].read_text())
+    nba = json.loads(paths["compare"].read_text())
+    nba["series_ticker"] = "KXNBAGAME"
+    nba["sport_key"] = "basketball_nba"
+    epl = json.loads(paths["compare"].read_text())
+    epl["series_ticker"] = "KXEPLGAME"
+    epl["sport_key"] = "soccer_epl"
+    files = []
+    for name, payload in (("nfl.json", nfl), ("nba.json", nba), ("epl.json", epl)):
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        files.append(path)
+    out = tmp_path / "sports.html"
+    code = main(
+        [
+            "--compare", str(files[0]),
+            "--compare", str(files[1]),
+            "--compare", str(files[2]),
+            "--out", str(out),
+            "--title", "Sports board",
+        ]
+    )  # fmt: skip
+    assert code == 0
+    page = out.read_text(encoding="utf-8")
+    assert "<title>Sports board</title>" in page
+    assert 'id="sports-summary"' in page
+    assert "Sports summary" in page
+    assert "KXEPLGAME" in page and "KXNBAGAME" in page and "KXNFLGAME" in page
+    assert "Sportsbook comparison: KXNFLGAME" in page
+    assert "Sportsbook comparison: KXNBAGAME" in page
+    assert "Sportsbook comparison: KXEPLGAME" in page
+    # Sports-only: no empty scan, calibration, or health panels.
+    assert "No scan report was supplied" not in page
+    assert "No calibration report was supplied" not in page
+    assert "Pass --db" not in page
+    assert 'id="scan"' not in page
+    assert 'href="#scan"' not in page
+    assert "All sports sides above fair" in page
+    assert "@media (max-width: 640px)" in page
+    # Scan gates stay in the scan renderer; they are simply not on this page.
+    assert "ECON_DISAGREE_GAP" not in page
+
+
+def test_scan_dashboard_still_renders_when_scan_is_supplied(paths):
+    page = _build(paths)
+    assert "Non-sports scan" in page
+    assert "Minneapolis: 56° or above" in page
+    assert 'id="scan"' in page
+    assert "Sports summary" in page

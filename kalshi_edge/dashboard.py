@@ -241,7 +241,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         prog="python -m kalshi_edge.dashboard",
         description=(
             "Write one self-contained HTML dashboard from the --json reports of scan, compare, and calibrate "
-            "and a read-only look at the database. Makes no network request and never trades."
+            "and a read-only look at the database. --scan is optional: one or more --compare reports alone "
+            "build a sports-only page. Makes no network request and never trades."
         ),
     )
     parser.add_argument("--scan", type=Path, help="JSON written by: python -m kalshi_edge.scan --json PATH")
