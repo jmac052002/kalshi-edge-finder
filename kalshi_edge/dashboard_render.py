@@ -1057,9 +1057,15 @@ def render_sports_summary(data: DashboardData) -> str:
         above = sum(1 for edge in known if edge > 0)
         total_sides += len(known)
         total_above += above
-        matched = len(as_list(report.get("events")))
+        events = [as_dict(event) for event in as_list(report.get("events"))]
+        matched = len(events)
         unmatched = len(as_list(report.get("unmatched")))
-        live = len(as_list(report.get("live_skipped")))
+        # Default compare runs list live games in live_skipped and leave them
+        # unpriced. --include-live moves those games into events with
+        # in_play true and empties live_skipped, so both places have to count.
+        live = len(as_list(report.get("live_skipped"))) + sum(
+            1 for event in events if event.get("in_play") is True
+        )
         stale = "STALE" if report.get("stale") is True else "ok"
         rows.append(
             "<tr>"

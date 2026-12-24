@@ -681,6 +681,51 @@ def test_sports_only_dashboard_needs_no_scan_and_covers_several_compares(paths, 
     assert "ECON_DISAGREE_GAP" not in page
 
 
+def _in_play_cell(page: str) -> str:
+    table = page[page.index('id="sports-summary-table"') : page.index("</table>", page.index('id="sports-summary-table"'))]
+    cells = re.findall(r'<td class="r" data-v="[^"]*">([^<]*)</td>', table)
+    # Matched, priced sides, above fair, unmatched, in play.
+    assert len(cells) >= 5
+    return cells[4]
+
+
+def test_sports_summary_counts_live_skipped_and_included_in_play_events(db_path, tmp_path):
+    """--include-live prices ongoing games and leaves live_skipped empty."""
+    with MarketStore(db_path) as store:
+        skipped = compare.run(
+            series_ticker="KXNFLGAME",
+            store=store,
+            table=TeamTable.load(DEFAULT_TABLE_PATH),
+            now="2026-11-08T18:30:00Z",
+            contracts=10,
+            budget=None,
+        )
+        included = compare.run(
+            series_ticker="KXNFLGAME",
+            store=store,
+            table=TeamTable.load(DEFAULT_TABLE_PATH),
+            now="2026-11-08T18:30:00Z",
+            contracts=10,
+            budget=None,
+            include_live=True,
+        )
+    assert skipped.live_skipped and not any(event.in_play for event in skipped.events)
+    assert included.live_skipped == []
+    assert sum(1 for event in included.events if event.in_play) == len(skipped.live_skipped)
+
+    skipped_path = tmp_path / "skipped.json"
+    included_path = tmp_path / "included.json"
+    skipped_path.write_text(compare.report_to_json(skipped), encoding="utf-8")
+    included_path.write_text(compare.report_to_json(included), encoding="utf-8")
+
+    skipped_page = build(built_at=BUILT, tz=CHICAGO, compare_paths=[skipped_path])
+    included_page = build(built_at=BUILT, tz=CHICAGO, compare_paths=[included_path])
+    expected = str(len(skipped.live_skipped))
+    assert _in_play_cell(skipped_page) == expected
+    assert _in_play_cell(included_page) == expected
+    assert expected != "0"
+
+
 def test_scan_dashboard_still_renders_when_scan_is_supplied(paths):
     page = _build(paths)
     assert "Non-sports scan" in page
